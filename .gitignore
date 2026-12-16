@@ -1,0 +1,24 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.env
+.env.*
+!.env.example
+.vscode/
+.pytest_cache/
+.coverage
+*.log
+.DS_Store
+Thumbs.db
+
+# Application data
+data/.secret_key
+data/foodshield.db
+
+# OCR downloaded models
+data/paddlex_cache/
+
+# Uploaded user scan images
+static/uploads/scans/
