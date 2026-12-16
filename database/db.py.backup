@@ -1,0 +1,188 @@
+"""SQLite database initialization and query helpers for FoodShield AI."""
+
+import json
+import os
+import sqlite3
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from config import DB_PATH, ensure_directories
+from utils.security import hash_password
+
+
+def utc_now_iso() -> str:
+    """Return current UTC ISO-8601 timestamp string."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def get_connection() -> sqlite3.Connection:
+    """Open a SQLite connection with row factory and foreign keys enabled."""
+    ensure_directories()
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    return conn
+
+
+def init_db() -> None:
+    """Create all database tables and seed admin when configured."""
+    conn = get_connection()
+
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                full_name TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'consumer'
+                    CHECK(role IN ('consumer', 'admin')),
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS scans (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
+                product_name TEXT NOT NULL DEFAULT 'Unidentified Product',
+                brand TEXT DEFAULT '',
+                barcode TEXT DEFAULT '',
+                image_paths_json TEXT NOT NULL DEFAULT '[]',
+                raw_ocr_json TEXT NOT NULL DEFAULT '{}',
+                extracted_json TEXT NOT NULL DEFAULT '{}',
+                analysis_json TEXT NOT NULL DEFAULT '{}',
+                rating_json TEXT NOT NULL DEFAULT '{}',
+                needs_back_label INTEGER NOT NULL DEFAULT 0,
+                overall_confidence REAL DEFAULT 0.0,
+                ocr_engine TEXT DEFAULT '',
+                label_verified INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS barcode_registry (
+                barcode TEXT PRIMARY KEY,
+                scan_id INTEGER,
+                product_name TEXT NOT NULL,
+                brand TEXT DEFAULT '',
+                extracted_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (scan_id)
+                    REFERENCES scans(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS comparisons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
+                title TEXT NOT NULL,
+                scan_ids_json TEXT NOT NULL DEFAULT '[]',
+                summary_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                reference_number TEXT NOT NULL UNIQUE,
+                user_id INTEGER,
+                scan_id INTEGER,
+                product_name TEXT NOT NULL,
+                brand TEXT DEFAULT '',
+                batch_number TEXT DEFAULT '',
+                category TEXT NOT NULL,
+                description TEXT NOT NULL,
+                issue_date TEXT NOT NULL,
+                location_text TEXT DEFAULT '',
+                public_location TEXT DEFAULT '',
+                latitude REAL,
+                longitude REAL,
+                public_lat REAL,
+                public_lng REAL,
+                photos_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'Submitted',
+                verification_label TEXT NOT NULL
+                    DEFAULT 'User-Reported (Unverified)',
+                admin_notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id) ON DELETE SET NULL,
+                FOREIGN KEY (scan_id)
+                    REFERENCES scans(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS hydration_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                log_date TEXT NOT NULL,
+                target_ml INTEGER NOT NULL DEFAULT 2000,
+                consumed_ml INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                UNIQUE(user_id, log_date),
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS habit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                log_date TEXT NOT NULL,
+                completed_keys_json TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL,
+                UNIQUE(user_id, log_date),
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS reminder_preferences (
+                user_id INTEGER PRIMARY KEY,
+                prefs_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id) ON DELETE CASCADE
+            );
+            """
+        )
+
+        admin_email = os.environ.get(
+            "FOODSHIELD_ADMIN_EMAIL", ""
+        ).strip().lower()
+
+        admin_password = os.environ.get(
+            "FOODSHIELD_ADMIN_PASSWORD", ""
+        )
+
+        if bool(admin_email) != bool(admin_password):
+            raise RuntimeError(
+                "Both FOODSHIELD_ADMIN_EMAIL and FOODSHIELD_ADMIN_PASSWORD "
+                "must be configured."
+            )
+
+        if admin_email and admin_password:
+            existing_admin = conn.execute(
+                "SELECT id FROM users WHERE email = ?",
+                (admin_email,)
+            ).fetchone()
+
+            if not existing_admin:
+                conn.execute(
+                    """
+                    INSERT INTO users
+                    (full_name, email, password_hash, role, created_at)
+                    VALUES (?, ?, ?, 'admin', ?)
+                    """,
+                    (
+                        "FoodShield Admin",
+                        admin_email,
+                        hash_password(admin_password),
+                        utc_now_iso(),
+                    ),
+                )
+
+        conn.commit()
+
+    finally:
+        conn.close()

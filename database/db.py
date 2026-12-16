@@ -25,8 +25,9 @@ def get_connection() -> sqlite3.Connection:
 
 
 def init_db() -> None:
-    """Create database tables if missing and seed default admin account if absent."""
+    """Create all database tables and seed admin when configured."""
     conn = get_connection()
+
     try:
         conn.executescript(
             """
@@ -35,7 +36,8 @@ def init_db() -> None:
                 full_name TEXT NOT NULL,
                 email TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
-                role TEXT NOT NULL DEFAULT 'consumer' CHECK(role IN ('consumer', 'admin')),
+                role TEXT NOT NULL DEFAULT 'consumer'
+                    CHECK(role IN ('consumer', 'admin')),
                 created_at TEXT NOT NULL
             );
 
@@ -56,7 +58,19 @@ def init_db() -> None:
                 label_verified INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS barcode_registry (
+                barcode TEXT PRIMARY KEY,
+                scan_id INTEGER,
+                product_name TEXT NOT NULL,
+                brand TEXT DEFAULT '',
+                extracted_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (scan_id)
+                    REFERENCES scans(id) ON DELETE SET NULL
             );
 
             CREATE TABLE IF NOT EXISTS comparisons (
@@ -66,7 +80,8 @@ def init_db() -> None:
                 scan_ids_json TEXT NOT NULL DEFAULT '[]',
                 summary_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id) ON DELETE SET NULL
             );
 
             CREATE TABLE IF NOT EXISTS reports (
@@ -88,22 +103,15 @@ def init_db() -> None:
                 public_lng REAL,
                 photos_json TEXT NOT NULL DEFAULT '[]',
                 status TEXT NOT NULL DEFAULT 'Submitted',
-                verification_label TEXT NOT NULL DEFAULT 'User-Reported (Unverified)',
+                verification_label TEXT NOT NULL
+                    DEFAULT 'User-Reported (Unverified)',
                 admin_notes TEXT DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
-                FOREIGN KEY (scan_id) REFERENCES scans(id) ON DELETE SET NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS barcode_registry (
-                barcode TEXT PRIMARY KEY,
-                scan_id INTEGER,
-                product_name TEXT NOT NULL,
-                brand TEXT DEFAULT '',
-                extracted_json TEXT NOT NULL DEFAULT '{}',
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY (scan_id) REFERENCES scans(id) ON DELETE SET NULL
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id) ON DELETE SET NULL,
+                FOREIGN KEY (scan_id)
+                    REFERENCES scans(id) ON DELETE SET NULL
             );
 
             CREATE TABLE IF NOT EXISTS hydration_logs (
@@ -114,7 +122,8 @@ def init_db() -> None:
                 consumed_ml INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL,
                 UNIQUE(user_id, log_date),
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS habit_logs (
@@ -124,40 +133,59 @@ def init_db() -> None:
                 completed_keys_json TEXT NOT NULL DEFAULT '[]',
                 updated_at TEXT NOT NULL,
                 UNIQUE(user_id, log_date),
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS reminder_preferences (
                 user_id INTEGER PRIMARY KEY,
                 prefs_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                FOREIGN KEY (user_id)
+                    REFERENCES users(id) ON DELETE CASCADE
             );
             """
         )
 
-        # Ensure default administrator account exists for Admin & Analytics verification
-        admin_email = os.environ.get("FOODSHIELD_ADMIN_EMAIL", "admin@foodshield.ai")
-        admin_password = os.environ.get("FOODSHIELD_ADMIN_PASSWORD", "Admin@FoodShield2026")
-        existing_admin = conn.execute(
-            "SELECT id FROM users WHERE email = ?", (admin_email,)
-        ).fetchone()
-        if not existing_admin:
-            conn.execute(
-                """
-                INSERT INTO users (full_name, email, password_hash, role, created_at)
-                VALUES (?, ?, ?, 'admin', ?)
-                """,
-                ("FoodShield Admin", admin_email, hash_password(admin_password), utc_now_iso()),
+        admin_email = os.environ.get(
+            "FOODSHIELD_ADMIN_EMAIL", ""
+        ).strip().lower()
+
+        admin_password = os.environ.get(
+            "FOODSHIELD_ADMIN_PASSWORD", ""
+        )
+
+        if bool(admin_email) != bool(admin_password):
+            raise RuntimeError(
+                "Both FOODSHIELD_ADMIN_EMAIL and FOODSHIELD_ADMIN_PASSWORD "
+                "must be configured."
             )
 
+        if admin_email and admin_password:
+            existing_admin = conn.execute(
+                "SELECT id FROM users WHERE email = ?",
+                (admin_email,)
+            ).fetchone()
+
+            if not existing_admin:
+                conn.execute(
+                    """
+                    INSERT INTO users
+                    (full_name, email, password_hash, role, created_at)
+                    VALUES (?, ?, ?, 'admin', ?)
+                    """,
+                    (
+                        "FoodShield Admin",
+                        admin_email,
+                        hash_password(admin_password),
+                        utc_now_iso(),
+                    ),
+                )
+
         conn.commit()
+
     finally:
         conn.close()
-
-
-# ---- User Queries ----
-
 def create_user(full_name: str, email: str, password_hash: str, role: str = "consumer") -> int:
     conn = get_connection()
     try:
