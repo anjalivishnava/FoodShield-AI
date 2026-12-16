@@ -24,8 +24,9 @@ python app.py
 Open `http://127.0.0.1:5000` in your browser.
 
 ### Default Admin Account
-- **Email:** `admin@foodshield.ai`
-- **Password:** `Admin@FoodShield2026` (override via `FOODSHIELD_ADMIN_EMAIL` / `FOODSHIELD_ADMIN_PASSWORD` environment variables)
+### Admin Access
+Admin access is restricted to authorized administrators.
+Default credentials are not provided publicly.
 
 ## Running Tests
 
